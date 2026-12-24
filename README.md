@@ -60,6 +60,9 @@
 - `calc/handshake_kinematics.py` — открытое математическое ядро и FSM на Python (`SPDX-License-Identifier: CC-BY-4.0`).
 - `firmware/esp32_handshake_node.ino` — прошивка ESP32 с notch-фильтром, драйвером 2× BNO085 и Watchdog (`SPDX-License-Identifier: MIT`).
 - `prototype/handshake_hud_sim.html` + `prototype/handshake_hud_serial.js` — автономный HUD-симулятор и мост Web Serial.
+- - `firmware/i2c_scanner_test.ino` — тестовый скетч проверки пайки датчиков `0x4A`, `0x4B` и `0x0C` на шине I2C (`SPDX-License-Identifier: MIT`).
+- `docs/wiring_and_hardware.md` — таблица распиновки проводов и описание сборки узла тактильной сферы.
+
 - *Закрытый R&D-контур (не входит в открытый репозиторий):* эргономическая 3D-геометрия литья ложемента «Рукопожатие-Сфера» и закрытые калибровочные карты тензодатчиков.
 
 ---
