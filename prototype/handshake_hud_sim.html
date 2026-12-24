@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Tech-006 // Handshake-Sphere HUD</title>
+<style>
+  body { margin:0; background:#070b10; color:#d8e6f3; font-family:monospace; display:flex; flex-direction:column; align-items:center; touch-action:none; }
+  .bar { width:100%; max-width:440px; padding:10px; box-sizing:border-box; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1c2c3e; }
+  .badge { padding:4px 10px; border-radius:4px; font-weight:bold; background:#0f3d2e; color:#2ee59d; }
+  .badge.ASSIST { background:#4a3508; color:#ffb703; }
+  .badge.HOLD { background:#4a0e17; color:#ff4d6d; }
+  canvas { background:radial-gradient(circle, #0d1722 0%, #06090e 100%); border:1px solid #1c2c3e; border-radius:50%; margin:12px 0; cursor:crosshair; }
+  .panel { width:100%; max-width:440px; padding:10px; box-sizing:border-box; display:grid; gap:8px; font-size:13px; }
+  .row { display:flex; justify-content:space-between; align-items:center; background:#0c131c; padding:8px; border-radius:6px; border:1px solid #162231; }
+  input[type=range] { width:55%; accent-color:#2ee59d; }
+  button { background:#16283d; color:#fff; border:1px solid #2b4c73; padding:8px; border-radius:6px; font-family:monospace; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span>TECH-006 // РУКОПОЖАТИЕ</span>
+  <span id="stateBadge" class="badge">PILOT</span>
+</div>
+<canvas id="hud" width="310" height="310"></canvas>
+<div class="panel">
+  <div class="row">
+    <span>Перегрузка: <b id="gVal">1.0</b> G</span>
+    <input id="gSlider" type="range" min="1.0" max="7.5" step="0.1" value="1.0">
+  </div>
+  <div class="row">
+    <span>Вектор δ / ψ:</span>
+    <b id="vecOut">0.0° / 0°</b>
+  </div>
+  <div class="row">
+    <span>Стенка ФРКС / ОВТ:</span>
+    <b id="frksOut">540°C (OK) / 2.0%</b>
+  </div>
+  <div class="row">
+    <button onclick="triggerSpike()">⚡ G-УДАР (6.5G)</button>
+    <button onclick="toggleImu()" id="imuBtn">IMU: ОК</button>
+    <button onclick="resetCenter()">🎯 ЦЕНТР</button>
+  </div>
+</div>
+<script>
+const EPS = 1e-9;
+const clip = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const norm = v => Math.hypot(v[0], v[1], v[2]);
+const unit = v => { const n = norm(v); return n > EPS ? new Array(v[0]/n, v[1]/n, v[2]/n) : new Array(0, 0, 1); };
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+
+function alphaTrust(G, jerk, G0=2.5, kG=0.25, kJ=1e-4) {
+  const gt = Math.max(0, G - G0);
+  return clip(Math.exp(-kG * gt * gt - kJ * jerk * jerk), 0, 1);
+}
+
+function blend(u, v, alpha) {
+  const a = unit(u), b = unit(v);
+  return unit(new Array(alpha*a[0] + (1-alpha)*b[0], alpha*a[1] + (1-alpha)*b[1], alpha*a[2] + (1-alpha)*b[2]));
+}
+
+function sectorMasses(vCmd, mdotTotal, uNeutral) {
+  const v = unit(vCmd), un = unit(uNeutral || new Array(0, 0, 1));
+  const theta = Math.acos(clip(dot(v, un), -1, 1));
+  const deltaMax = 15 * Math.PI / 180;
+  const delta = deltaMax * Math.tanh(theta / (10 * Math.PI / 180));
+  const psi = Math.atan2(v[1], v[0]);
+  const totalBudget = 0.04 * mdotTotal, mBase = 0.5 * totalBudget / 6, deltaM = 0.5 * totalBudget * (delta / deltaMax);
+  const w = new Array();
+  for (let i = 0; i < 6; i++) w.push(Math.max(0, Math.cos(psi - 2 * Math.PI * i / 6)));
+  let sw = w.reduce((a, b) => a + b, 0);
+  if (sw < EPS) { const idx = ((Math.round(psi / (2 * Math.PI / 6)) % 6) + 6) % 6; w.fill(0); w[idx] = 1; sw = 1; }
+  const m = w.map(x => mBase + deltaM * x / sw);
+  return { deltaDeg: delta * 180 / Math.PI, psiDeg: psi * 180 / Math.PI, masses: m, frac: m.reduce((a, b) => a + b, 0) / mdotTotal };
+}
+
+class FSM {
+  constructor() {
+    this.state = "PILOT"; this.alphaCur = 1.0; this.uN = new Array(0, 0, 1); this.lastSafe = new Array(0, 0, 1);
+    this.deltaMaxRad = 15 * Math.PI / 180; this.G0 = 2.5; this.GRecover = 2.0;
+    this.rampRate = 2.0; this.dwell = 0.30; this.wMin = 0.087; this.wMax = 0.785; this.recoverTimer = 0;
+  }
+  withinDelta(u) { return Math.acos(clip(dot(unit(u), this.uN), -1, 1)) <= this.deltaMaxRad; }
+  step(dt, uHand, G, jerk, omega, imuOk) {
+    if (!imuOk) { this.state = "HOLD"; this.alphaCur = 0; this.recoverTimer = 0; return { vCmd: this.lastSafe, alpha: 0, state: "HOLD" }; }
+    const aRaw = alphaTrust(G, jerk, this.G0);
+    this.alphaCur = clip(this.alphaCur + clip(aRaw - this.alphaCur, -this.rampRate * dt, this.rampRate * dt), 0, 1);
+    if (this.state === "HOLD") {
+      const inWin = (G < this.GRecover) && (omega > this.wMin) && (omega < this.wMax);
+      this.recoverTimer = inWin ? this.recoverTimer + dt : 0;
+      if (this.recoverTimer >= this.dwell && aRaw > 0.25) this.state = "ASSIST";
+      else this.alphaCur = 0;
+    } else {
+      if (aRaw < 0.25) { this.state = "HOLD"; this.alphaCur = 0; this.recoverTimer = 0; }
+      else if (this.alphaCur <= 0.75) this.state = "ASSIST";
+      else { this.state = "PILOT"; if (this.withinDelta(uHand)) this.lastSafe = unit(uHand); }
+    }
+    return { vCmd: blend(uHand, this.lastSafe, this.alphaCur), alpha: this.alphaCur, state: this.state };
+  }
+}
+
+const cv = document.getElementById("hud"), ctx = cv.getContext("2d"), CX = 155, CY = 155, R = 140;
+let hand = { x: 0, y: 0 }, dragging = false, imuOk = true, lastTouch = performance.now();
+
+function setTouch(e) {
+  const r = cv.getBoundingClientRect(), t = e.touches ? e.touches[0] : e;
+  let dx = (t.clientX - r.left - CX) / R, dy = (t.clientY - r.top - CY) / R;
+  const d = Math.hypot(dx, dy); if (d > 1) { dx /= d; dy /= d; }
+  hand.x = dx; hand.y = -dy; lastTouch = performance.now();
+}
+
+cv.addEventListener("pointerdown", e => { dragging = true; setTouch(e); });
+cv.addEventListener("pointermove", e => { if (dragging) setTouch(e); });
+window.addEventListener("pointerup", () => { dragging = false; });
+
+function triggerSpike() { const gs = document.getElementById("gSlider"); gs.value = 6.5; setTimeout(() => { gs.value = 1.2; }, 600); }
+function toggleImu() { imuOk = !imuOk; document.getElementById("imuBtn").innerText = imuOk ? "IMU: ОК" : "IMU: СБОЙ"; }
+function resetCenter() { hand.x = 0; hand.y = 0; }
+
+function hand3D() {
+  const r = Math.hypot(hand.x, hand.y); if (r < EPS) return new Array(0, 0, 1);
+  const theta = Math.min(r, 1) * Math.PI / 4, s = Math.sin(theta), c = Math.cos(theta);
+  return new Array((hand.x / r) * s, (hand.y / r) * s, c);
+}
+
+const fsm = new FSM();
+setInterval(() => {
+  const dt = 0.02, G = parseFloat(document.getElementById("gSlider").value);
+  document.getElementById("gVal").innerText = G.toFixed(1);
+  const omega = (performance.now() - lastTouch) < 500 ? 0.15 : 0.05;
+  const res = fsm.step(dt, hand3D(), G, 0.5, omega, imuOk);
+  const sm = sectorMasses(res.vCmd, 100);
+
+  if (typeof liveTelem !== "undefined" && liveTelem) {
+    res.state = liveTelem.state; res.alpha = liveTelem.alpha;
+    sm.deltaDeg = liveTelem.delta; sm.psiDeg = liveTelem.psi; sm.masses = liveTelem.masses;
+    const r = Math.min(1, liveTelem.delta / 15), rad = liveTelem.psi * Math.PI / 180;
+    res.vCmd = new Array(r * Math.cos(rad), r * Math.sin(rad), Math.sqrt(Math.max(0, 1 - r*r)));
+  }
+
+  const b = document.getElementById("stateBadge");
+  b.innerText = res.state + " (" + Math.round(res.alpha * 100) + "%)"; b.className = "badge " + res.state;
+  document.getElementById("vecOut").innerText = sm.deltaDeg.toFixed(1) + "° / " + sm.psiDeg.toFixed(0) + "°";
+  document.getElementById("frksOut").innerText = Math.round(540 + sm.deltaDeg * 2.5) + "°C (OK) / " + (sm.frac * 100).toFixed(2) + "%";
+
+  ctx.clearRect(0, 0, 310, 310);
+  ctx.strokeStyle = "#1f364d";
+  ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(CX, CY, R * 0.5, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(CX - R, CY); ctx.lineTo(CX + R, CY); ctx.moveTo(CX, CY - R); ctx.lineTo(CX, CY + R); ctx.stroke();
+
+  const maxM = Math.max.apply(null, sm.masses);
+  for (let i = 0; i < 6; i++) {
+    const a = 2 * Math.PI * i / 6, inten = maxM > 0 ? sm.masses[i] / maxM : 0;
+    ctx.fillStyle = "rgba(46,229,157," + (0.15 + inten * 0.85) + ")";
+    ctx.beginPath(); ctx.arc(CX + Math.cos(a) * (R - 10), CY - Math.sin(a) * (R - 10), 6 + inten * 6, 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.strokeStyle = "#4a6583"; ctx.beginPath(); ctx.arc(CX + hand.x * R, CY - hand.y * R, 10, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = res.state === "HOLD" ? "#ff4d6d" : (res.state === "ASSIST" ? "#ffb703" : "#2ee59d");
+  ctx.beginPath(); ctx.arc(CX + res.vCmd[0] * R, CY - res.vCmd[1] * R, 8, 0, Math.PI * 2); ctx.fill();
+}, 20);
+</script>
+<script src="handshake_hud_serial.js"></script>
+</body>
+</html>
