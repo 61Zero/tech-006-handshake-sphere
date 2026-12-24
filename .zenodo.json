@@ -1,0 +1,36 @@
+{
+  "title": "Tech-006: Handshake-Sphere — Biomechanical Pilot Controller and Reflexive HUD Interface for Thrust Vector Control",
+  "description": "Open mathematical core, ESP32 real-time firmware (2x BNO085, 10 Hz biquad tremor notch filter, PILOT/ASSIST/HOLD authority FSM), and Web Serial HUD simulator for 6-sector gas-dynamic thrust vector control of the FRKS-1000 rocket combustion chamber (61Zero Laboratory).",
+  "upload_type": "software",
+  "version": "v0.1.0",
+  "license": "cc-by-4.0",
+  "creators": [
+    {
+      "name": "Zhuk, Ruslan Vladimirovich",
+      "affiliation": "61Zero Laboratory (Institute of Technology and Creation of Being)"
+    }
+  ],
+  "keywords": [
+    "61Zero",
+    "Handshake-Sphere",
+    "Thrust Vector Control",
+    "Quaternion Kinematics",
+    "BNO085",
+    "ESP32",
+    "Biomechanical Controller",
+    "Human-Machine Interface",
+    "Web Serial"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/61Zero/tech-006-handshake-sphere",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "10.5281/zenodo.25605188",
+      "relation": "references",
+      "scheme": "doi"
+    }
+  ]
+}
